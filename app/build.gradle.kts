@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "app.prosensor"
-    compileSdk = 37
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
     defaultConfig {
         applicationId = "app.prosensor.camera"
         minSdk = 29
