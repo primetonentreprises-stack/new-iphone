@@ -136,7 +136,7 @@ fun OpenDial(ui: CameraUiState, vm: CameraViewModel) {
     val live by vm.live.collectAsStateWithLifecycle()
     val m = ui.pro.open?.let { ProDials.model(it, ui, live, LocalContext.current.resources) } ?: return
     Row(
-        Modifier.fillMaxWidth().background(Scrim).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically,
+        Modifier.fillMaxWidth().background(Color(0xD0101012)).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         DialButton(stringResource(R.string.dial_auto), active = !m.isManual && !m.isLocked) { vm.dialAuto(m.dial) }
         Ruler(m, Modifier.weight(1f)) { vm.dialTo(m.dial, it) }
@@ -242,7 +242,7 @@ fun BoxScope.ProAssists(ui: CameraUiState, vm: CameraViewModel, view: SurfaceVie
     if (manual != null) {
         val isoRange = ui.profile?.isoRange
         val dark = if (isoRange != null) ExposureScale.previewShortfall(manual, isoRange) else 0f
-        frame?.let { Meter(it.stats.meterEv + dark, Modifier.align(Alignment.TopCenter).padding(top = 64.dp)) }
+        frame?.let { Meter(it.stats.meterEv + dark, it.stats.clipped > 0.3f, Modifier.align(Alignment.TopCenter).padding(top = 64.dp)) }
     }
     Row(Modifier.align(Alignment.TopEnd).padding(4.dp)) {
         AssistToggle(R.drawable.ic_histogram, stringResource(R.string.histogram), s.histogram) { vm.change { it.copy(histogram = !it.histogram) } }
@@ -291,11 +291,12 @@ private fun Histogram(stats: FrameStats, modifier: Modifier) {
 
 /** Shows how far the manual exposure is from a normal one, in stops. */
 @Composable
-private fun Meter(ev: Float, modifier: Modifier) {
+private fun Meter(ev: Float, isBlown: Boolean, modifier: Modifier) {
     val limit = FrameAnalyzer.METER_LIMIT
     val shown = ev.coerceIn(-limit, limit)
     val good = abs(ev) < 0.5f
-    val text = (if (abs(ev) > limit) (if (ev > 0) ">" else "<") else "") + String.format(Locale.US, "%+.1f", shown)
+    // Pure white has no measurable brightness, so the true value is at least this much.
+    val text = (if (abs(ev) > limit || isBlown) (if (ev > 0) ">" else "<") else "") + String.format(Locale.US, "%+.1f", shown)
     val label = stringResource(R.string.exposure_meter)
     Row(
         modifier.clip(CircleShape).background(Scrim).padding(horizontal = 12.dp, vertical = 6.dp).semantics(mergeDescendants = true) { contentDescription = "$label $text" },

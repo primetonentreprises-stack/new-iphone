@@ -1,6 +1,6 @@
 # ProSensor Camera
 
-A native Android camera app in Kotlin. This version covers phase 1 (hardware assessment) and phase 2 (preview and photos) of a ten-phase plan.
+A native Android camera app in Kotlin. This version covers phases 1 to 3 of a ten-phase plan: hardware assessment, photos and manual control.
 
 ## Install on a phone
 
@@ -25,13 +25,23 @@ Open this folder in the current stable Android Studio and press Run. The first s
 
 ## Status
 
-All checks pass on emulated Android 10 and Android 14 phones. On Android 10 the RAW and flash tests are skipped, because that emulator has neither. **The app has not run on a real phone yet**, so real lenses, focus, color and photo quality are untested.
+All checks pass on emulated Android 10 and Android 14 phones. On Android 10 the RAW and flash tests are skipped, because that emulator has neither. 
+
+Real phones: the hardware assessment has run on an Infinix Hot 60i (X6728B, Android 15), and agrees with its published specifications. **Photo quality and manual control have not been judged on a real phone yet.**
 
 ## What works in this version
 
 Photos in 4:3, 16:9 and 1:1 where the camera has those shapes. JPEG, HEIF and RAW + JPEG. Tap to focus with exposure adjustment, pinch and drag zoom, lens switching with an optical, sensor crop or digital label. Flash, steady light, timer, front camera, volume-key shutter, grid, level, optional location. Camera capabilities dashboard with a report you can share.
 
-There is no HDR button and no mode selector yet. They arrive together with the features behind them.
+**Pro mode:** ISO, shutter speed, focus, white balance and exposure compensation, with a lock for each automatic value. JPEG, RAW + JPEG or RAW only. Histogram, exposure meter, focus peaking and zebra stripes. Press and hold in either mode to lock focus and exposure.
+
+Good to know:
+
+- Android has no automatic setting for only one of ISO and shutter, so taking over one takes over both.
+- For exposures longer than 1/15 s the live view uses a shorter exposure with more ISO, so that it keeps moving. The photo uses the real values.
+- A phone that refuses a control shows it in gray, and a tap explains why.
+
+There is no HDR button yet. It arrives together with the feature behind it.
 
 ## Device restrictions
 

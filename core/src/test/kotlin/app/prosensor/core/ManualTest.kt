@@ -75,6 +75,11 @@ class ManualTest {
         assertEquals(1f, s.histogram.last(), 0f); assertEquals(25f / 75, s.histogram.first(), 0.01f); assertEquals(0.75f, s.clipped, 0.001f)
     }
 
+    @Test fun `a white sky does not flatten the histogram`() {
+        val s = FrameAnalyzer(10, 10).analyze(IntArray(100) { if (it < 90) gray(255) else gray(100) }, false, false, 0)
+        assertEquals(1f, s.histogram[100 * 64 / 256], 0f); assertEquals(1f, s.histogram.last(), 0f)
+    }
+
     @Test fun `peaking marks a sharp edge but not a soft one`() {
         val a = FrameAnalyzer(64, 16)
         fun marked(f: (Int) -> Int): Int { a.analyze(IntArray(64 * 16) { gray(f(it % 64)) }, true, false, 0); return a.marks.count { it != 0 } }

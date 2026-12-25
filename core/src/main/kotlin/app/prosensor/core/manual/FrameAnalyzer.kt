@@ -4,7 +4,7 @@ import kotlin.math.abs
 import kotlin.math.log2
 import kotlin.math.pow
 
-/** [histogram] runs from black to white, scaled so that its tallest bar is 1. */
+/** [histogram] runs from black to white, scaled so that its tallest bar between the two ends is 1. */
 class FrameStats(val histogram: FloatArray, /** Stops brighter or darker than a normal exposure. */ val meterEv: Float, val clipped: Float)
 
 /**
@@ -38,10 +38,12 @@ class FrameAnalyzer(private val width: Int, private val height: Int) {
             }
         }
         if (peaking || zebra) mark(peaking, zebra, frame)
-        val tallest = bins.max().coerceAtLeast(1)
+        // Pure black and pure white pile up in the end bars. Scaling to them would flatten the rest.
+        val inner = (1 until BINS - 1).maxOf { bins[it] }
+        val tallest = if (inner > 0) inner else bins.max().coerceAtLeast(1)
         val mean = weighted / weights
         return FrameStats(
-            FloatArray(BINS) { bins[it].toFloat() / tallest },
+            FloatArray(BINS) { (bins[it].toFloat() / tallest).coerceAtMost(1f) },
             log2((mean / MIDDLE_GRAY).coerceAtLeast(0.001)).toFloat().coerceIn(-METER_LIMIT, METER_LIMIT),
             clipped.toFloat() / (width * height),
         )
