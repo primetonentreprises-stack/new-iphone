@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ProSensor</string>
+
+    <string name="permission_title">Camera access</string>
+    <string name="permission_body">ProSensor needs the camera to show the viewfinder and take photos. Photos stay on this phone.</string>
+    <string name="permission_allow">Allow camera</string>
+    <string name="permission_settings">Open app settings</string>
+    <string name="permission_blocked">Camera access is blocked. Turn it on under Permissions in the app settings.</string>
+
+    <string name="settings">Settings</string>
+    <string name="back">Back</string>
+    <string name="share">Share report</string>
+    <string name="shutter">Take photo</string>
+    <string name="cancel_timer">Cancel timer</string>
+    <string name="switch_camera">Switch between front and rear camera</string>
+    <string name="last_photo">Open last photo</string>
+    <string name="exposure">Exposure</string>
+    <string name="zoom_to">Zoom to %1$s</string>
+
+    <string name="flash_off">Flash off</string>
+    <string name="flash_auto">Flash automatic</string>
+    <string name="flash_on">Flash on</string>
+    <string name="flash_torch">Light stays on</string>
+    <string name="timer_off">Timer off</string>
+    <string name="timer_seconds">Timer %1$d seconds</string>
+    <string name="aspect">Photo shape %1$s</string>
+    <string name="resolution">%1$d MP</string>
+    <string name="resolution_raw">%1$d MP + RAW</string>
+
+    <string name="zoom_optical">Optical</string>
+    <string name="zoom_sensor_crop">Sensor crop</string>
+    <string name="zoom_digital">Digital %1$s</string>
+
+    <string name="interrupted">Another app is using the camera. It will come back when that app is done.</string>
+    <string name="no_camera">Android reports no usable camera on this device.</string>
+    <string name="storage_full">Not enough space for another photo. Free some storage first.</string>
+    <string name="no_viewer">No app on this phone can open photos.</string>
+    <string name="try_again">Try again</string>
+
+    <string name="section_photo">Photo files</string>
+    <string name="format_jpeg">JPEG</string>
+    <string name="format_jpeg_detail">Opens everywhere.</string>
+    <string name="format_heif">HEIF</string>
+    <string name="format_heif_detail">Smaller files. Some older apps cannot open them.</string>
+    <string name="format_raw">JPEG and RAW</string>
+    <string name="format_raw_detail">Adds a DNG file for editing. It is large, and shows the whole sensor even when zoomed.</string>
+    <string name="format_unavailable">This phone\'s main camera does not offer it.</string>
+    <string name="save_space">Save space</string>
+    <string name="save_space_detail">Stronger JPEG and HEIF compression, with slightly less detail.</string>
+    <string name="section_viewfinder">Viewfinder</string>
+    <string name="grid">Grid</string>
+    <string name="level">Level</string>
+    <string name="shutter_sound">Shutter sound</string>
+    <string name="section_privacy">Privacy</string>
+    <string name="location">Add location to photos</string>
+    <string name="location_detail">Saved inside the photo file. Anyone you send the photo to may see it.</string>
+    <string name="section_phone">This phone</string>
+    <string name="capabilities">Camera capabilities</string>
+    <string name="capabilities_detail">What this phone allows camera apps to do</string>
+
+    <string name="capabilities_intro">Reported by the phone itself. The maker\'s own camera app may have access to more.</string>
+    <string name="not_in_app">Not used by this app yet</string>
+    <string name="support_yes">Yes</string>
+    <string name="support_other">Another way</string>
+    <string name="support_no">No</string>
+    <string name="rear_lenses">Rear lenses</string>
+    <string name="aperture">f/%1$s</string>
+    <string name="equivalent">%1$d mm</string>
+</resources>

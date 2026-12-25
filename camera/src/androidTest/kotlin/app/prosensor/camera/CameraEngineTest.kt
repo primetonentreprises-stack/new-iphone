@@ -1,0 +1,140 @@
+package app.prosensor.camera
+
+import android.Manifest
+import android.content.ContentResolver
+import android.graphics.BitmapFactory
+import android.graphics.SurfaceTexture
+import android.net.Uri
+import android.view.Surface
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.rule.GrantPermissionRule
+import app.prosensor.core.capability.CameraCapability
+import app.prosensor.core.capability.CameraProfile
+import app.prosensor.core.capability.CapabilityEngine
+import app.prosensor.core.capability.DeviceProfile
+import app.prosensor.core.capability.Facing
+import app.prosensor.core.stream.AspectRatio
+import app.prosensor.core.stream.PhotoFormat
+import app.prosensor.core.stream.StreamPlanner
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Runs against the real camera of a connected phone. An emulator's fake camera proves little. */
+@RunWith(AndroidJUnit4::class)
+class CameraEngineTest {
+    @get:Rule val permission: GrantPermissionRule = GrantPermissionRule.grant(Manifest.permission.CAMERA)
+
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val resolver: ContentResolver = context.contentResolver
+    private val saved = mutableListOf<Uri>()
+    private lateinit var device: DeviceProfile
+    private lateinit var engine: CameraEngine
+    private val textures = mutableListOf<Pair<SurfaceTexture, Surface>>()
+
+    @Before fun setUp() {
+        device = DeviceProber(context).probe()
+        engine = CameraEngine(context, PhotoStore(context))
+    }
+
+    @After fun tearDown() {
+        engine.release()
+        saved.forEach { resolver.delete(it, null, null) }
+        textures.forEach { (t, s) -> s.release(); t.release() }
+    }
+
+    private fun run(c: CameraProfile, format: PhotoFormat = PhotoFormat.JPEG, aspect: AspectRatio = AspectRatio.FOUR_THREE) {
+        val plan = checkNotNull(StreamPlanner.plan(c, aspect, format))
+        val texture = SurfaceTexture(false).apply { setDefaultBufferSize(plan.previewSize.width, plan.previewSize.height) }
+        val surface = Surface(texture)
+        textures += texture to surface
+        engine.start(SessionRequest(c, plan))
+        engine.setSurface(surface, plan.previewSize.width, plan.previewSize.height)
+        runBlocking { withTimeout(10_000) { engine.state.first { it is EngineState.Running && it.cameraId == c.id && it.plan.previewSize == plan.previewSize } } }
+    }
+
+    private fun shoot(): EngineEvent.Saved = runBlocking {
+        withTimeout(20_000) {
+            val result = async { engine.events.first { it is EngineEvent.Saved || it is EngineEvent.ShotFailed } }
+            yield() // Lets the collector subscribe before the shutter is pressed.
+            engine.takePhoto(ShotSettings(deviceDegrees = 0, jpegQuality = 95))
+            val event = result.await()
+            assertTrue("Got $event", event is EngineEvent.Saved)
+            (event as EngineEvent.Saved).also { saved += it.uri }
+        }
+    }
+
+    private fun rear() = checkNotNull(device.primary(Facing.BACK)) { "This phone has no rear camera" }
+
+    @Test fun probeFindsACameraAndReachesAVerdictOnEveryFeature() {
+        assertTrue(device.cameras.any { it.openable && it.takesPhotos })
+        assertTrue(CapabilityEngine.assess(device).features.all { it.detail.isNotBlank() })
+    }
+
+    @Test fun photoHasThePlannedSizeAndExposureData() {
+        val c = rear()
+        run(c)
+        val uri = shoot().uri
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri).use { BitmapFactory.decodeStream(it, null, bounds) }
+        val planned = checkNotNull(StreamPlanner.plan(c, AspectRatio.FOUR_THREE, PhotoFormat.JPEG)).stillSize
+        assertEquals(planned.area, bounds.outWidth.toLong() * bounds.outHeight)
+        val exif = resolver.openInputStream(uri).use { android.media.ExifInterface(checkNotNull(it)) }
+        assertNotNull(exif.getAttribute(android.media.ExifInterface.TAG_EXPOSURE_TIME))
+    }
+
+    @Test fun rawCaptureSavesAPhoto() {
+        val c = rear()
+        assumeTrue("The main camera has no RAW", c.has(CameraCapability.RAW))
+        run(c, PhotoFormat.RAW_JPEG)
+        assertTrue(shoot().withRaw)
+    }
+
+    @Test fun flashShotCompletes() {
+        assumeTrue(rear().hasFlash)
+        run(rear())
+        engine.setControls(Controls(flash = FlashSetting.ON))
+        shoot()
+    }
+
+    @Test fun everyOpenableCameraCanTakeAPhotoInTurn() {
+        device.cameras.filter { it.openable && it.takesPhotos }.forEach { run(it); shoot() }
+    }
+
+    @Test fun rapidStartAndStopEndsInAWorkingCamera() {
+        val c = rear()
+        repeat(8) { run(c); engine.stop() }
+        run(c)
+        shoot()
+    }
+
+    @Test fun losingTheSurfaceIsRecoverable() {
+        val c = rear()
+        run(c)
+        engine.clearSurface(textures.last().second)
+        run(c)
+        shoot()
+    }
+
+    @Test fun shootingWithoutACameraReportsAFailure() = runBlocking {
+        withTimeout(5_000) {
+            val failure = async { engine.events.filterIsInstance<EngineEvent.ShotFailed>().first() }
+            yield()
+            engine.takePhoto(ShotSettings(0, 95))
+            assertTrue(failure.await().message.isNotBlank())
+        }
+    }
+}
