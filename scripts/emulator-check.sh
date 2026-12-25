@@ -36,11 +36,32 @@ adb shell am start -W -n app.prosensor.camera/app.prosensor.MainActivity
 sleep 12; adb exec-out screencap -p >"$OUT/1-camera.png"
 adb shell input keyevent KEYCODE_VOLUME_DOWN
 sleep 6; adb exec-out screencap -p >"$OUT/2-after-photo.png"
+# Presses a control by its spoken label or its text, the way a screen reader would find it.
+press() {
+  adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+  local at; at=$(adb shell cat /sdcard/ui.xml | python3 -c '
+import re,sys
+for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
+    if any(f"{k}=\"{sys.argv[1]}" in n for k in ("content-desc", "text")):
+        a,b,c,d = map(int, re.search(r"bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n).groups()); print((a+c)//2, (b+d)//2); break
+' "$1")
+  if [ -n "$at" ]; then adb shell input tap $at; echo "PRESS ok $1"; else echo "PRESS missing $1"; MISSING=1; fi
+  sleep 3
+}
+MISSING=0
+adb shell input tap 540 1000; sleep 1; adb exec-out screencap -p >"$OUT/3-focus.png"
+press "Zoom to 2x"; press "Timer off"; press "Take photo"; sleep 5
+press "Switch between"; sleep 3; press "Take photo"; sleep 6; adb exec-out screencap -p >"$OUT/4-front.png"
+press "Settings"; adb exec-out screencap -p >"$OUT/5-settings.png"
+adb shell input swipe 540 1700 540 500; sleep 2
+press "Camera capabilities"; adb exec-out screencap -p >"$OUT/6-capabilities.png"
+adb shell input keyevent KEYCODE_BACK; sleep 1; adb shell input keyevent KEYCODE_BACK; sleep 4
+adb shell input keyevent KEYCODE_VOLUME_DOWN; sleep 6; adb exec-out screencap -p >"$OUT/7-back-again.png"
 adb shell content query --uri content://media/external/images/media --projection _display_name:_size:width:height
 adb logcat -d >"$OUT/logcat.txt"
-grep -E "FATAL EXCEPTION|AndroidRuntime: |ANR in app.prosensor|CameraEngine|DeviceProber" "$OUT/logcat.txt" | head -60
+grep -E "FATAL EXCEPTION|E AndroidRuntime|ANR in app.prosensor|CameraEngine|DeviceProber" "$OUT/logcat.txt" | head -60
 RUNNING=$(adb shell pidof app.prosensor.camera)
 PHOTOS=$(adb shell content query --uri content://media/external/images/media --projection _display_name | grep -c PRO_)
-echo "SUMMARY api=$API tests=$TESTS running=${RUNNING:-no} photos=$PHOTOS"
+echo "SUMMARY api=$API tests=$TESTS running=${RUNNING:-no} photos=$PHOTOS of 4 missing=$MISSING"
 adb emu kill >/dev/null 2>&1
-[ "$TESTS" = 0 ] && [ -n "$RUNNING" ] && [ "$PHOTOS" -gt 0 ]
+[ "$TESTS" = 0 ] && [ -n "$RUNNING" ] && [ "$PHOTOS" -ge 4 ] && [ "$MISSING" = 0 ]

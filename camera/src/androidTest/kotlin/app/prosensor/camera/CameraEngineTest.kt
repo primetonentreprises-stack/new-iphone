@@ -77,6 +77,14 @@ class CameraEngineTest {
         }
     }
 
+    /** Requests are queued. This waits for them, so that a leftover state is not taken for a new one. */
+    private fun settle() {
+        engine.stop()
+        val unused = SurfaceTexture(false).also { textures += it to Surface(it) }
+        engine.clearSurface(textures.last().second)
+        check(!unused.isReleased && engine.state.value == EngineState.Idle)
+    }
+
     private fun rear() = checkNotNull(device.primary(Facing.BACK)) { "This phone has no rear camera" }
 
     @Test fun probeFindsACameraAndReachesAVerdictOnEveryFeature() {
@@ -116,7 +124,10 @@ class CameraEngineTest {
 
     @Test fun rapidStartAndStopEndsInAWorkingCamera() {
         val c = rear()
-        repeat(8) { run(c); engine.stop() }
+        val plan = checkNotNull(StreamPlanner.plan(c, AspectRatio.FOUR_THREE, PhotoFormat.JPEG))
+        // Deliberately without waiting, so that stops land while the camera is still opening.
+        repeat(8) { engine.start(SessionRequest(c, plan)); Thread.sleep(40L * it); engine.stop() }
+        settle()
         run(c)
         shoot()
     }
