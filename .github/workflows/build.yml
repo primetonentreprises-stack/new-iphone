@@ -1,11 +1,12 @@
-# Builds an installable APK on GitHub's servers, for anyone without Android Studio.
-# Open the Actions tab, pick the latest run, and download "prosensor-debug-apk".
+# Builds the app, checks it on emulated phones, then puts the APK on the Releases page.
 name: Build
 on:
   push:
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  ANDROID_USER_HOME: /home/runner/.android
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,10 +18,76 @@ jobs:
           distribution: temurin
           java-version: 21
           cache: gradle
-      - run: chmod +x gradlew
+      # Keeps one signing key between builds, so a new APK installs over the old one.
+      - uses: actions/cache@v4
+        with:
+          path: /home/runner/.android/debug.keystore
+          key: debug-signing-key-v1
       - run: ./gradlew :core:test :camera:assembleDebugAndroidTest :app:assembleDebug --continue
       - uses: actions/upload-artifact@v4
         with:
           name: prosensor-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+  emulator:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 34]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+      - name: Allow hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: actions/download-artifact@v4
+        with:
+          name: prosensor-debug-apk
+          path: app/build/outputs/apk/debug
+      - run: scripts/emulator-check.sh ${{ matrix.api }}
+      - name: Screenshots in the log
+        if: always()
+        run: |
+          pip install -q pillow
+          python3 - <<'P'
+          import base64, glob, io
+          from PIL import Image
+          for f in sorted(glob.glob('emulator-output/*.png')):
+              i = Image.open(f).convert('RGB'); i.thumbnail((540, 1200)); b = io.BytesIO(); i.save(b, 'JPEG', quality=70)
+              print('SHOT', f, base64.b64encode(b.getvalue()).decode())
+          P
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulator-api-${{ matrix.api }}
+          path: emulator-output
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: emulator
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: prosensor-debug-apk
+      - name: Put the APK on the Releases page
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mv app-debug.apk ProSensor.apk
+          NOTES="Test build from commit ${GITHUB_SHA::7}. On an Android 10 or newer phone, download ProSensor.apk and open it."
+          gh release view test-build >/dev/null 2>&1 || gh release create test-build --target "$GITHUB_SHA" --title "ProSensor test build" --notes "$NOTES"
+          gh release upload test-build ProSensor.apk --clobber
+          gh release edit test-build --notes "$NOTES"
