@@ -2,32 +2,30 @@
 
 A native Android camera app in Kotlin. This version covers phase 1 (hardware assessment) and phase 2 (preview and photos) of a ten-phase plan.
 
-## Build and install
+## Install on a phone
 
-**With Android Studio**
+You need Android 10 or newer.
 
-1. Install the current stable Android Studio.
-2. Choose Open and pick this folder. The first sync downloads the SDK and libraries, and needs internet.
-3. On the phone, turn on Developer options, then USB debugging, and connect it.
-4. Press Run.
+1. On the phone, open this repository's Releases page and download `ProSensor.apk`.
+2. Open the file. Android asks once for permission to install apps from your browser.
 
-**Without Android Studio**
+Every change pushed to `main` is built, checked on emulated phones and published there. This is a test build. A Google Play release needs its own signing key.
 
-1. Put this folder in a GitHub repository. The hidden `.github` folder must be included.
-2. Open the Actions tab and wait for the Build run to finish.
-3. Download `prosensor-debug-apk`, unzip it, and open the APK on the phone.
+## Work on the code
+
+Open this folder in the current stable Android Studio and press Run. The first sync downloads the SDK and libraries.
 
 ## Test
 
-| Command | What it checks | Needs a phone |
+| Command | What it checks | Needs |
 |---|---|---|
-| `./gradlew :core:test` | Capability verdicts, zoom, tap mapping, capture timing, recovery | No |
-| `./gradlew :camera:connectedDebugAndroidTest` | Real photos, RAW, flash, every camera in turn, fast start and stop | Yes |
+| `./gradlew :core:test` | Capability verdicts, zoom, tap mapping, capture timing, recovery | A computer |
+| `./gradlew :camera:connectedDebugAndroidTest` | Photos, RAW, flash, every camera in turn, fast start and stop | A phone or emulator |
+| `scripts/emulator-check.sh 34` | The tests above, then the app itself: focus, zoom, timer, front camera, settings | Linux with KVM |
 
 ## Status
 
-- The 39 unit tests in `core` pass.
-- `camera` and `app` have been type-checked against Android's framework classes from API 23, plus hand-written signatures for newer Android, AndroidX and Compose calls. **They have not been built with Gradle or run on a phone yet.** Expect a few fixes on the first build.
+All checks pass on emulated Android 10 and Android 14 phones. On Android 10 the RAW and flash tests are skipped, because that emulator has neither. **The app has not run on a real phone yet**, so real lenses, focus, color and photo quality are untested.
 
 ## What works in this version
 

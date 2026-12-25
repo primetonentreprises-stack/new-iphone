@@ -56,7 +56,7 @@ class CameraEngineTest {
         // Android only lets a test remove files that it created itself, so other photos are safe.
         resolver.delete(
             MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
-            "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE 'PRO_%' AND ${MediaStore.MediaColumns.DATE_TAKEN} >= ?", arrayOf("$startedAt"),
+            "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE 'PRO_%' AND ${MediaStore.MediaColumns.DATE_ADDED} >= ?", arrayOf("${startedAt / 1000}"),
         )
         textures.forEach { (t, s) -> s.release(); t.release() }
     }
