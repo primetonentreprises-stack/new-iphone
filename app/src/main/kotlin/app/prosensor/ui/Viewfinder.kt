@@ -24,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -82,7 +83,9 @@ fun Viewfinder(ui: CameraUiState, vm: CameraViewModel, deviceDegrees: Int) {
                 }
             },
             update = { it.holder.setFixedSize(size.width, size.height) },
-            modifier = Modifier.fillMaxSize(),
+            // On Android 10 a SurfaceView erases everything drawn before it, across the whole
+            // window, unless it is clipped. That made the top bar invisible.
+            modifier = Modifier.fillMaxSize().clipToBounds(),
         )
         if (ui.settings.grid) Grid()
         if (ui.settings.level && running) Level(vm, deviceDegrees)

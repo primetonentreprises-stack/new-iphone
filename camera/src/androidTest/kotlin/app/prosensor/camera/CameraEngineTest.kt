@@ -4,7 +4,7 @@ import android.Manifest
 import android.content.ContentResolver
 import android.graphics.BitmapFactory
 import android.graphics.SurfaceTexture
-import android.net.Uri
+import android.provider.MediaStore
 import android.view.Surface
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -40,7 +40,7 @@ class CameraEngineTest {
 
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val resolver: ContentResolver = context.contentResolver
-    private val saved = mutableListOf<Uri>()
+    private val startedAt = System.currentTimeMillis()
     private lateinit var device: DeviceProfile
     private lateinit var engine: CameraEngine
     private val textures = mutableListOf<Pair<SurfaceTexture, Surface>>()
@@ -52,7 +52,12 @@ class CameraEngineTest {
 
     @After fun tearDown() {
         engine.release()
-        saved.forEach { resolver.delete(it, null, null) }
+        Thread.sleep(1_500) // A RAW file can still be on its way to disk.
+        // Android only lets a test remove files that it created itself, so other photos are safe.
+        resolver.delete(
+            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+            "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE 'PRO_%' AND ${MediaStore.MediaColumns.DATE_TAKEN} >= ?", arrayOf("$startedAt"),
+        )
         textures.forEach { (t, s) -> s.release(); t.release() }
     }
 
@@ -73,7 +78,7 @@ class CameraEngineTest {
             engine.takePhoto(ShotSettings(deviceDegrees = 0, jpegQuality = 95))
             val event = result.await()
             assertTrue("Got $event", event is EngineEvent.Saved)
-            (event as EngineEvent.Saved).also { saved += it.uri }
+            event as EngineEvent.Saved
         }
     }
 
