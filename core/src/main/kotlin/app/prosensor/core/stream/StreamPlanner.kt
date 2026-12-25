@@ -9,7 +9,7 @@ enum class AspectRatio(val value: Float, val label: String) {
     FOUR_THREE(4f / 3f, "4:3"), SIXTEEN_NINE(16f / 9f, "16:9"), SQUARE(1f, "1:1")
 }
 
-enum class PhotoFormat { JPEG, HEIF, RAW_JPEG }
+enum class PhotoFormat { JPEG, HEIF, RAW_JPEG, RAW }
 
 data class StreamPlan(
     val previewSize: SizePx,
@@ -32,7 +32,7 @@ object StreamPlanner {
     fun formats(c: CameraProfile): Set<PhotoFormat> = buildSet {
         add(PhotoFormat.JPEG)
         if (c.heicSizes.isNotEmpty()) add(PhotoFormat.HEIF)
-        if (c.has(CameraCapability.RAW) && c.rawSizes.isNotEmpty()) add(PhotoFormat.RAW_JPEG)
+        if (c.has(CameraCapability.RAW) && c.rawSizes.isNotEmpty()) { add(PhotoFormat.RAW_JPEG); add(PhotoFormat.RAW) }
     }
 
     fun plan(c: CameraProfile, aspect: AspectRatio, wanted: PhotoFormat): StreamPlan? {
@@ -41,7 +41,7 @@ object StreamPlanner {
         val still = stills.filter { matches(it, aspect) }.maxByOrNull { it.area }
             ?: stills.maxByOrNull { it.area } ?: return null
         val preview = previewFor(c, still) ?: return null
-        val raw = if (format == PhotoFormat.RAW_JPEG) c.rawSizes.maxByOrNull { it.area } else null
+        val raw = if (format == PhotoFormat.RAW_JPEG || format == PhotoFormat.RAW) c.rawSizes.maxByOrNull { it.area } else null
         return StreamPlan(preview, still, format, raw)
     }
 

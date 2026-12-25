@@ -23,9 +23,9 @@ enum class Feature(val group: FeatureGroup, val title: String, val inApp: Boolea
     TAP_FOCUS(FeatureGroup.PHOTO, "Tap to focus", true),
     EXPOSURE_COMPENSATION(FeatureGroup.PHOTO, "Exposure compensation", true),
 
-    MANUAL_EXPOSURE(FeatureGroup.MANUAL, "Manual ISO and shutter speed", false),
-    MANUAL_FOCUS(FeatureGroup.MANUAL, "Manual focus", false),
-    MANUAL_WHITE_BALANCE(FeatureGroup.MANUAL, "Manual white balance", false),
+    MANUAL_EXPOSURE(FeatureGroup.MANUAL, "Manual ISO and shutter speed", true),
+    MANUAL_FOCUS(FeatureGroup.MANUAL, "Manual focus", true),
+    MANUAL_WHITE_BALANCE(FeatureGroup.MANUAL, "Manual white balance", true),
 
     VIDEO_4K(FeatureGroup.VIDEO, "4K video", false),
     VIDEO_8K(FeatureGroup.VIDEO, "8K video", false),
@@ -133,18 +133,20 @@ object CapabilityEngine {
 
             Feature.MANUAL_EXPOSURE -> {
                 val iso = main.isoRange; val time = main.exposureTimeRangeNs
-                if (main.has(CameraCapability.MANUAL_SENSOR) && iso != null && time != null) {
+                if (main.hasManualExposure && iso != null && time != null) {
                     yes("ISO ${iso.min} to ${iso.max}, ${shutter(time.min)} to ${shutter(time.max)}.")
                 } else other("The phone does not allow it. Exposure compensation is used instead.")
             }
 
-            Feature.MANUAL_FOCUS -> if (main.has(CameraCapability.MANUAL_SENSOR) && (main.minFocusDistanceDiopters ?: 0f) > 0f) {
-                yes("From ${fmt(100f / main.minFocusDistanceDiopters!!)} cm to infinity" +
-                    if (main.focusDistanceQuality == FocusDistanceQuality.UNCALIBRATED) " (distances are not calibrated)." else ".")
+            Feature.MANUAL_FOCUS -> if (main.hasManualFocus) {
+                val measured = main.focusDistanceQuality == FocusDistanceQuality.APPROXIMATE || main.focusDistanceQuality == FocusDistanceQuality.CALIBRATED
+                // Without calibration the reported number is not a distance, so none is claimed.
+                yes(if (measured) "From ${fmt(100f / main.minFocusDistanceDiopters!!)} cm to infinity."
+                    else "The full range of the lens. The phone does not report real distances.")
             } else other("The phone does not allow it. Tap to focus is used instead.")
 
             Feature.MANUAL_WHITE_BALANCE -> when {
-                main.has(CameraCapability.MANUAL_POST_PROCESSING) -> yes("Any color temperature.")
+                main.hasManualWhiteBalance -> yes("Any color temperature.")
                 main.whiteBalancePresets > 1 -> other("${main.whiteBalancePresets} presets, such as daylight and cloudy.")
                 else -> no("Automatic only.")
             }

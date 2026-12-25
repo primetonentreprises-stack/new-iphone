@@ -1,5 +1,6 @@
 package app.prosensor.core.capability
 
+import app.prosensor.core.manual.ColorCalibration
 import kotlin.math.hypot
 
 /*
@@ -74,6 +75,11 @@ data class CameraProfile(
     val evIndexRange: IntSpan = IntSpan(0, 0),
     val evStep: Float = 0f,
     val whiteBalancePresets: Int = 0,
+    /** Android's numbers for the presets above. */
+    val whiteBalanceModes: List<Int> = emptyList(),
+    val canLockExposure: Boolean = false,
+    val canLockWhiteBalance: Boolean = false,
+    val colorCalibration: ColorCalibration? = null,
     val fpsRanges: List<IntSpan> = emptyList(),
 
     val hasOis: Boolean = false,
@@ -100,6 +106,10 @@ data class CameraProfile(
     val extensions: Set<CameraExtension> = emptySet(),
 ) {
     fun has(c: CameraCapability) = c in capabilities
+
+    val hasManualExposure get() = has(CameraCapability.MANUAL_SENSOR) && isoRange != null && exposureTimeRangeNs != null
+    val hasManualFocus get() = has(CameraCapability.MANUAL_SENSOR) && (minFocusDistanceDiopters ?: 0f) > 0f
+    val hasManualWhiteBalance get() = has(CameraCapability.MANUAL_POST_PROCESSING)
 
     /** Depth-only and other helper sensors cannot take a normal photo. */
     val takesPhotos: Boolean
@@ -133,6 +143,9 @@ data class DeviceProfile(
     /** Cameras Android listed but whose details could not be read, with the reason. */
     val unreadable: Map<String, String> = emptyMap(),
 ) {
+    /** Many phones repeat the brand in the model name, such as "INFINIX" and "Infinix X6728B". */
+    val displayName: String get() = if (model.startsWith(manufacturer, ignoreCase = true)) model else "$manufacturer $model"
+
     fun camera(id: String) = cameras.firstOrNull { it.id == id }
     /** Android lists the main camera of each facing first. */
     fun primary(facing: Facing) = cameras.firstOrNull { it.openable && it.facing == facing && it.takesPhotos }

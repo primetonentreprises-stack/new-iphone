@@ -67,4 +67,45 @@
     <string name="rear_lenses">Rear lenses</string>
     <string name="aperture">f/%1$s</string>
     <string name="equivalent">%1$d mm</string>
+
+    <string name="resolution_raw_only">%1$d MP RAW</string>
+    <string name="format_raw_only">RAW only</string>
+    <string name="format_raw_only_detail">For photos you will develop yourself. Many apps cannot show them.</string>
+    <string name="short_jpeg">JPEG</string>
+    <string name="short_heif">HEIF</string>
+    <string name="short_raw_jpeg">RAW+J</string>
+    <string name="short_raw">RAW</string>
+
+    <string name="mode_photo">Photo</string>
+    <string name="mode_pro">Pro</string>
+    <string name="locked_here">Focus and exposure locked</string>
+    <string name="keep_still">Keep the phone still</string>
+
+    <string name="dial_iso">ISO</string>
+    <string name="dial_shutter">Shutter</string>
+    <string name="dial_ev">EV</string>
+    <string name="dial_focus">Focus</string>
+    <string name="dial_white_balance">WB</string>
+    <string name="dial_auto">Auto</string>
+    <string name="dial_lock">Lock</string>
+    <string name="dial_unknown">–</string>
+    <string name="state_manual">Manual</string>
+    <string name="state_locked">Locked</string>
+    <string name="no_manual_exposure">This camera does not allow manual ISO or shutter speed. Use EV instead.</string>
+    <string name="no_manual_focus">This camera does not allow manual focus. Tap the picture to focus.</string>
+    <string name="no_manual_wb">This camera only has automatic white balance.</string>
+    <string name="no_ev">This camera has no exposure compensation.</string>
+    <string name="ev_needs_auto">EV works with automatic exposure. Set ISO or shutter to Auto first.</string>
+    <string name="wb_incandescent">Bulb</string>
+    <string name="wb_warm_fluorescent">Warm</string>
+    <string name="wb_fluorescent">Tube</string>
+    <string name="wb_daylight">Sun</string>
+    <string name="wb_cloudy">Cloudy</string>
+    <string name="wb_twilight">Dusk</string>
+    <string name="wb_shade">Shade</string>
+
+    <string name="histogram">Histogram</string>
+    <string name="focus_peaking">Focus peaking</string>
+    <string name="zebra">Zebra stripes</string>
+    <string name="exposure_meter">Exposure meter</string>
 </resources>

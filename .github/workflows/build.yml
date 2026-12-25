@@ -54,6 +54,18 @@ jobs:
           name: prosensor-debug-apk
           path: app/build/outputs/apk/debug
       - run: scripts/emulator-check.sh ${{ matrix.api }}
+      - name: Screenshots in the log
+        if: always()
+        run: |
+          pip install -q pillow
+          python3 - <<'P'
+          import base64, glob, io
+          from PIL import Image
+          for f in sorted(glob.glob('emulator-output/*.png')):
+              i = Image.open(f).convert('RGB'); i.thumbnail((450, 1000)); b = io.BytesIO(); i.save(b, 'JPEG', quality=60)
+              text = base64.b64encode(b.getvalue()).decode()
+              for n in range(0, len(text), 8000): print('SHOT', f, text[n:n + 8000], flush=True)
+          P
       - uses: actions/upload-artifact@v4
         if: always()
         with:

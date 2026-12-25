@@ -48,20 +48,37 @@ for n in re.findall(r"<node [^>]*>", sys.stdin.read()):
   if [ -n "$at" ]; then adb shell input tap $at; echo "PRESS ok $1"; else echo "PRESS missing $1"; MISSING=1; fi
   sleep 3
 }
+# Slides the open dial to the left, toward higher values.
+slide() { adb shell input swipe 700 "$DIAL_Y" 330 "$DIAL_Y" 600; sleep 2; }
 MISSING=0
 adb shell input tap 540 1000; sleep 1; adb exec-out screencap -p >"$OUT/3-focus.png"
 press "Zoom to 2x"; press "Timer off"; press "Take photo"; sleep 5
 press "Switch between"; sleep 3; press "Take photo"; sleep 6; adb exec-out screencap -p >"$OUT/4-front.png"
-press "Settings"; adb exec-out screencap -p >"$OUT/5-settings.png"
+press "Switch between"; sleep 3
+
+press "Pro"; sleep 3; adb exec-out screencap -p >"$OUT/5-pro.png"
+press "ISO"
+DIAL_Y=$(adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb shell cat /sdcard/ui.xml | python3 -c '
+import re,sys
+m = re.search(r"content-desc=\"ISO dial\"[^>]*bounds=\"\[\d+,(\d+)\]\[\d+,(\d+)\]", sys.stdin.read()); print((int(m[1]) + int(m[2])) // 2 if m else 0)')
+echo "DIAL at $DIAL_Y"
+slide; adb exec-out screencap -p >"$OUT/6-pro-iso.png"
+press "Shutter"; slide
+press "Focus,"; slide; adb exec-out screencap -p >"$OUT/7-pro-focus.png"
+press "WB"; slide
+press "Zebra"; press "Take photo"; sleep 6; adb exec-out screencap -p >"$OUT/8-pro-all.png"
+press "Auto"; press "Lock"; adb exec-out screencap -p >"$OUT/9-pro-lock.png"
+press "Photo"
+press "Settings"; adb exec-out screencap -p >"$OUT/a-settings.png"
 adb shell input swipe 540 1700 540 500; sleep 2
-press "Camera capabilities"; adb exec-out screencap -p >"$OUT/6-capabilities.png"
+press "Camera capabilities"; adb exec-out screencap -p >"$OUT/b-capabilities.png"
 adb shell input keyevent KEYCODE_BACK; sleep 1; adb shell input keyevent KEYCODE_BACK; sleep 4
-adb shell input keyevent KEYCODE_VOLUME_DOWN; sleep 6; adb exec-out screencap -p >"$OUT/7-back-again.png"
+adb shell input keyevent KEYCODE_VOLUME_DOWN; sleep 6; adb exec-out screencap -p >"$OUT/c-back-again.png"
 adb shell content query --uri content://media/external/images/media --projection _display_name:_size:width:height
 adb logcat -d >"$OUT/logcat.txt"
 grep -E "FATAL EXCEPTION|E AndroidRuntime|ANR in app.prosensor|CameraEngine|DeviceProber" "$OUT/logcat.txt" | head -60
 RUNNING=$(adb shell pidof app.prosensor.camera)
 PHOTOS=$(adb shell content query --uri content://media/external/images/media --projection _display_name | grep -c PRO_)
-echo "SUMMARY api=$API tests=$TESTS running=${RUNNING:-no} photos=$PHOTOS of 4 missing=$MISSING"
+echo "SUMMARY api=$API tests=$TESTS running=${RUNNING:-no} photos=$PHOTOS of 5 missing=$MISSING"
 adb emu kill >/dev/null 2>&1
-[ "$TESTS" = 0 ] && [ -n "$RUNNING" ] && [ "$PHOTOS" -ge 4 ] && [ "$MISSING" = 0 ]
+[ "$TESTS" = 0 ] && [ -n "$RUNNING" ] && [ "$PHOTOS" -ge 5 ] && [ "$MISSING" = 0 ]

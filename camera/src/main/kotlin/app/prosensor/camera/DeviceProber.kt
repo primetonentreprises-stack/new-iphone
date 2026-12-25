@@ -8,6 +8,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraExtensionCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.params.ColorSpaceTransform
 import android.hardware.camera2.params.DynamicRangeProfiles
 import android.hardware.camera2.params.StreamConfigurationMap
 import android.media.MediaCodecInfo
@@ -33,6 +34,7 @@ import app.prosensor.core.capability.SizeMm
 import app.prosensor.core.capability.SizePx
 import app.prosensor.core.capability.VideoModeResolver
 import app.prosensor.core.capability.VideoSizeFact
+import app.prosensor.core.manual.ColorCalibration
 
 /**
  * Reads what this phone's cameras and video encoders report.
@@ -125,6 +127,10 @@ class DeviceProber(context: Context) {
             evStep = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 0f,
             whiteBalancePresets = c.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)
                 ?.count { it != CameraMetadata.CONTROL_AWB_MODE_OFF && it != CameraMetadata.CONTROL_AWB_MODE_AUTO } ?: 0,
+            whiteBalanceModes = c.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)?.toList().orEmpty(),
+            canLockExposure = c.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true,
+            canLockWhiteBalance = c.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true,
+            colorCalibration = colorCalibration(c),
             fpsRanges = c.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.map { IntSpan(it.lower, it.upper) }.orEmpty(),
 
             hasOis = CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON in oisModes,
@@ -173,6 +179,25 @@ class DeviceProber(context: Context) {
         CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_ULTRA_HIGH_RESOLUTION_SENSOR -> CameraCapability.ULTRA_HIGH_RESOLUTION
         CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_DYNAMIC_RANGE_TEN_BIT -> CameraCapability.TEN_BIT
         else -> null
+    }
+
+    private fun colorCalibration(c: CameraCharacteristics): ColorCalibration? {
+        fun numbers(t: ColorSpaceTransform) = List(9) { t.getElement(it % 3, it / 3).toFloat() }
+        val m1 = c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)?.let(::numbers) ?: return null
+        val k1 = kelvinOf(c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1) ?: return null)
+        val m2 = c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2)?.let(::numbers) ?: m1
+        val k2 = c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.let { kelvinOf(it.toInt()) } ?: k1
+        // Some phones fill these fields with zeros.
+        return if ((m1 + m2).all { it.isFinite() } && m1.any { it != 0f } && m2.any { it != 0f }) ColorCalibration(k1, m1, k2, m2) else null
+    }
+
+    private fun kelvinOf(illuminant: Int): Float = when (illuminant) {
+        CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_TUNGSTEN, CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_STANDARD_A -> 2856f
+        CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_FLUORESCENT, CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_COOL_WHITE_FLUORESCENT -> 4230f
+        CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_D50 -> 5003f
+        CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_D55, CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_DAYLIGHT -> 5503f
+        CameraMetadata.SENSOR_REFERENCE_ILLUMINANT1_D75 -> 7504f
+        else -> 6504f
     }
 
     private fun highSpeed(map: StreamConfigurationMap?): List<HighSpeedFact> =

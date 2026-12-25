@@ -4,7 +4,7 @@ package app.prosensor.core.capability
 object ReportText {
     fun build(r: CapabilityReport): String = buildString {
         val d = r.device
-        appendLine("${d.manufacturer} ${d.model}, Android ${d.androidRelease} (API ${d.sdk})")
+        appendLine("${d.displayName}, Android ${d.androidRelease} (API ${d.sdk})")
         appendLine()
         r.features.groupBy { it.feature.group }.forEach { (group, items) ->
             appendLine(group.title)

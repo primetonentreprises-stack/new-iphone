@@ -71,6 +71,13 @@ class CapabilityTest {
         assertFalse(CapabilityEngine.assess(DeviceProfile("T", "T", "14", 34, listOf(c))).supports(Feature.CLOSE_FOCUS))
     }
 
+    @Test fun `manual focus claims no distance without calibration`() {
+        val c = Phones.flagship.camera("0")!!.copy(minFocusDistanceDiopters = 10f, focusDistanceQuality = FocusDistanceQuality.UNCALIBRATED)
+        val r = CapabilityEngine.assess(DeviceProfile("INFINIX", "Infinix X6728B", "15", 35, listOf(c)))
+        assertTrue(r.supports(Feature.MANUAL_FOCUS)); assertFalse(r.result(Feature.MANUAL_FOCUS).detail.contains("cm"))
+        assertEquals("Infinix X6728B", r.device.displayName)
+    }
+
     @Test fun `video needs camera, exposure range and encoder to agree`() {
         val modes = VideoModeResolver.resolve(Phones.flagship.camera("0")!!, Phones.flagship.encoders)
         val uhd = modes.filter { it.size == SizePx(3840, 2160) }

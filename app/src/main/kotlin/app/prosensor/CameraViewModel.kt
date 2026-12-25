@@ -13,15 +13,19 @@ import app.prosensor.camera.DeviceProber
 import app.prosensor.camera.EngineEvent
 import app.prosensor.camera.EngineState
 import app.prosensor.camera.FlashSetting
+import app.prosensor.camera.LiveReading
 import app.prosensor.camera.PhotoStore
 import app.prosensor.camera.SessionRequest
 import app.prosensor.camera.ShotSettings
+import app.prosensor.camera.WhiteBalanceSetting
 import app.prosensor.core.capability.CameraProfile
 import app.prosensor.core.capability.CapabilityEngine
 import app.prosensor.core.capability.CapabilityReport
 import app.prosensor.core.capability.Facing
 import app.prosensor.core.capture.AfPhase
 import app.prosensor.core.capture.StorageRules
+import app.prosensor.core.manual.ExposureScale
+import app.prosensor.core.manual.KelvinScale
 import app.prosensor.core.stream.AspectRatio
 import app.prosensor.core.stream.PhotoFormat
 import app.prosensor.core.stream.StreamPlan
@@ -73,6 +77,13 @@ data class CameraUiState(
     val thumbnail: Bitmap? = null,
     /** Goes up by one per exposure, which drives the brief viewfinder blink. */
     val exposures: Int = 0,
+    val mode: CameraMode = CameraMode.PHOTO,
+    val pro: ProSettings = ProSettings(),
+    val lockExposure: Boolean = false,
+    val lockFocus: Boolean = false,
+    val lockWhiteBalance: Boolean = false,
+    /** Length of a long exposure in progress, or null. */
+    val exposingMs: Long? = null,
 )
 
 class CameraViewModel(private val app: Application) : AndroidViewModel(app) {
@@ -87,6 +98,7 @@ class CameraViewModel(private val app: Application) : AndroidViewModel(app) {
     val ui: StateFlow<CameraUiState> = _ui.asStateFlow()
     val deviceDegrees: StateFlow<Int> = orientation.degrees
     val tilt: StateFlow<Float?> = orientation.tilt
+    val live: StateFlow<LiveReading> = engine.live
     val focusPhase: StateFlow<AfPhase> = engine.live.map { it.focus }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(1_000), AfPhase.UNKNOWN)
     val zoomReading: StateFlow<ZoomReading?> = combine(_ui, engine.live) { ui, live -> planner?.read(ui.zoom, live.activePhysicalId) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(1_000), null)
@@ -97,6 +109,7 @@ class CameraViewModel(private val app: Application) : AndroidViewModel(app) {
     private var probing = false
     private var countdownJob: Job? = null
     private var noticeJob: Job? = null
+    private var lockJob: Job? = null
 
     init {
         viewModelScope.launch { engine.state.collect { s -> _ui.update { it.copy(engine = s) } } }
@@ -114,7 +127,12 @@ class CameraViewModel(private val app: Application) : AndroidViewModel(app) {
     /** Also the "Try again" button. */
     fun refresh() {
         val run = inForeground && hasPermission && _ui.value.screen == Screen.CAMERA
-        if (!run) { engine.stop(); orientation.stop(); location.stop(); _ui.update { it.copy(focus = null) }; return }
+        if (!run) {
+            engine.stop(); orientation.stop(); location.stop()
+            lockJob?.cancel()
+            _ui.update { it.unlocked().copy(focus = null, exposingMs = null) }
+            return
+        }
         orientation.start()
         if (_ui.value.settings.location) location.start() else location.stop()
         if (_ui.value.report == null) probe() else configure()
@@ -158,9 +176,12 @@ class CameraViewModel(private val app: Application) : AndroidViewModel(app) {
         val profile = s.report?.device?.camera(route.cameraId) ?: return
         val aspects = StreamPlanner.aspects(profile)
         val plan = StreamPlanner.plan(profile, s.settings.aspect.takeIf { it in aspects } ?: aspects.first(), s.settings.format) ?: return
+        val sameCamera = profile.id == s.profile?.id
+        // Another camera has other limits, so taken-over values start again from automatic.
+        if (!sameCamera) { lockJob?.cancel(); _ui.update { it.unlocked().copy(pro = ProSettings()) } }
         _ui.update {
             it.copy(
-                profile = profile, plan = plan, aspects = aspects, focus = if (profile.id == s.profile?.id) it.focus else null,
+                profile = profile, plan = plan, aspects = aspects, focus = if (sameCamera) it.focus else null,
                 evLimit = minOf(MAX_EV, profile.evIndexRange.max * profile.evStep, -profile.evIndexRange.min * profile.evStep).coerceAtLeast(0f),
                 flash = if (profile.hasFlash) it.flash else FlashSetting.OFF,
             )
@@ -173,7 +194,22 @@ class CameraViewModel(private val app: Application) : AndroidViewModel(app) {
         val s = _ui.value
         val profile = s.profile ?: return
         val route = planner?.route(s.zoom, profile.id) ?: return
-        engine.setControls(Controls(route.cameraZoom, if (profile.evStep > 0f) (s.ev / profile.evStep).roundToInt() else 0, s.flash))
+        val pro = if (s.mode == CameraMode.PRO) s.pro else ProSettings()
+        engine.setControls(
+            Controls(
+                zoom = route.cameraZoom,
+                evIndex = if (profile.evStep > 0f) (s.ev / profile.evStep).roundToInt() else 0,
+                flash = s.flash,
+                exposure = pro.exposure,
+                focusDiopters = pro.focusStep?.let { ProDials.focusScale(profile).diopters(it) },
+                whiteBalance = when {
+                    pro.kelvin != null -> WhiteBalanceSetting.Kelvin(pro.kelvin)
+                    pro.whiteBalanceMode != null -> WhiteBalanceSetting.Preset(pro.whiteBalanceMode)
+                    else -> WhiteBalanceSetting.Auto
+                },
+                lockExposure = s.lockExposure, lockFocus = s.lockFocus, lockWhiteBalance = s.lockWhiteBalance,
+            )
+        )
     }
 
     // ---- What the photographer does ----------------------------------------------------------
@@ -193,10 +229,101 @@ class CameraViewModel(private val app: Application) : AndroidViewModel(app) {
     fun focusAt(u: Float, v: Float, displayDegrees: Int) {
         val p = _ui.value.profile ?: return
         if (p.maxAfRegions == 0 && p.maxAeRegions == 0) return // The marker would promise something the lens cannot do.
-        _ui.update { it.copy(focus = FocusTarget(u, v), ev = 0f) }
+        val pro = _ui.value.pro
+        if (_ui.value.mode == CameraMode.PRO && pro.exposure != null && pro.focusStep != null) return // Both are in the photographer's hands.
+        lockJob?.cancel()
+        _ui.update { it.copy(focus = FocusTarget(u, v), ev = 0f, lockExposure = false, lockFocus = false) }
         sendControls()
         engine.focusAt(u, v, displayDegrees)
     }
+
+    /** Press and hold: focus and expose here, then keep both until the next tap. */
+    fun lockAt(u: Float, v: Float, displayDegrees: Int) {
+        focusAt(u, v, displayDegrees)
+        if (_ui.value.focus == null) return
+        lockJob = viewModelScope.launch {
+            delay(1_200) // Time for focus and exposure to settle on the new spot.
+            _ui.update { it.copy(lockExposure = it.profile?.canLockExposure == true, lockFocus = it.profile?.hasAutoFocus == true) }
+            sendControls()
+        }
+    }
+
+    // ---- Pro mode ----------------------------------------------------------------------------
+
+    fun setMode(mode: CameraMode) {
+        if (mode == _ui.value.mode) return
+        lockJob?.cancel()
+        _ui.update { it.unlocked().copy(mode = mode, focus = null, ev = 0f, pro = it.pro.copy(open = null)) }
+        sendControls()
+    }
+
+    fun stepMode(by: Int) = CameraMode.entries.getOrNull(_ui.value.mode.ordinal + by)?.let(::setMode)
+
+    fun openDial(d: Dial, unavailable: Int?) {
+        if (unavailable != null) { notify(app.getString(unavailable)); return }
+        _ui.update { it.copy(pro = it.pro.copy(open = if (it.pro.open == d) null else d)) }
+    }
+
+    fun dialTo(d: Dial, index: Int) {
+        val p = _ui.value.profile ?: return
+        val reading = engine.live.value
+        _ui.update { s ->
+            val pro = s.pro
+            when (d) {
+                Dial.ISO, Dial.SHUTTER -> {
+                    if (!p.hasManualExposure) return
+                    val from = pro.exposure ?: ProDials.startingExposure(p, reading)
+                    val next = if (d == Dial.ISO) from.copy(iso = ExposureScale.isos(p.isoRange!!).getOrNull(index) ?: return)
+                        else from.copy(timeNs = ExposureScale.times(p.exposureTimeRangeNs!!).getOrNull(index) ?: return)
+                    // Automatic flash and exposure compensation both rely on the phone's metering.
+                    s.copy(pro = pro.copy(exposure = next), lockExposure = false, ev = 0f, flash = if (s.flash == FlashSetting.AUTO) FlashSetting.OFF else s.flash)
+                }
+                Dial.EV -> s.copy(ev = ProDials.evAt(index, p, s.evLimit).coerceIn(-s.evLimit, s.evLimit))
+                Dial.FOCUS -> s.copy(pro = pro.copy(focusStep = index), lockFocus = false, focus = null)
+                Dial.WHITE_BALANCE ->
+                    if (p.hasManualWhiteBalance) s.copy(pro = pro.copy(kelvin = KelvinScale.VALUES.getOrNull(index)), lockWhiteBalance = false)
+                    else s.copy(pro = pro.copy(whiteBalanceMode = ProDials.presets(p).getOrNull(index)?.first), lockWhiteBalance = false)
+            }
+        }
+        sendControls()
+    }
+
+    fun dialAuto(d: Dial) {
+        _ui.update { s ->
+            when (d) {
+                Dial.ISO, Dial.SHUTTER -> s.copy(pro = s.pro.copy(exposure = null), lockExposure = false)
+                Dial.EV -> s.copy(ev = 0f)
+                Dial.FOCUS -> s.copy(pro = s.pro.copy(focusStep = null), lockFocus = false)
+                Dial.WHITE_BALANCE -> s.copy(pro = s.pro.copy(kelvin = null, whiteBalanceMode = null), lockWhiteBalance = false)
+            }
+        }
+        sendControls()
+    }
+
+    /** Holds what automatic has chosen. A manual value goes back to automatic first. */
+    fun toggleLock(d: Dial) {
+        lockJob?.cancel()
+        _ui.update { s ->
+            when (d) {
+                Dial.ISO, Dial.SHUTTER -> s.copy(lockExposure = !s.lockExposure, pro = s.pro.copy(exposure = null))
+                Dial.FOCUS -> s.copy(lockFocus = !s.lockFocus, pro = s.pro.copy(focusStep = null))
+                Dial.WHITE_BALANCE -> s.copy(lockWhiteBalance = !s.lockWhiteBalance, pro = s.pro.copy(kelvin = null, whiteBalanceMode = null))
+                Dial.EV -> s
+            }
+        }
+        sendControls()
+    }
+
+    private fun CameraUiState.unlocked() = copy(lockExposure = false, lockFocus = false, lockWhiteBalance = false)
+
+    fun nextFormat() {
+        val offered = PhotoFormat.entries.filter { it in _ui.value.formats }
+        val at = offered.indexOf(_ui.value.settings.format)
+        change { it.copy(format = offered[(at + 1) % offered.size]) }
+        configure()
+    }
+
+    // ---- Everyday controls -------------------------------------------------------------------
 
     fun setEv(ev: Float) {
         _ui.update { it.copy(ev = ev.coerceIn(-it.evLimit, it.evLimit)) }
@@ -204,7 +331,11 @@ class CameraViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun nextFlash() {
-        _ui.update { it.copy(flash = FlashSetting.entries[(it.flash.ordinal + 1) % FlashSetting.entries.size]) }
+        _ui.update {
+            val manual = it.mode == CameraMode.PRO && it.pro.exposure != null
+            val choices = FlashSetting.entries.filter { f -> !(manual && f == FlashSetting.AUTO) }
+            it.copy(flash = choices[(choices.indexOf(it.flash) + 1) % choices.size])
+        }
         sendControls()
     }
 
@@ -256,12 +387,13 @@ class CameraViewModel(private val app: Application) : AndroidViewModel(app) {
 
     private fun onEvent(e: EngineEvent) {
         when (e) {
-            EngineEvent.Exposed -> {
-                _ui.update { it.copy(exposures = it.exposures + 1) }
+            is EngineEvent.Exposed -> {
+                val isLong = _ui.value.mode == CameraMode.PRO && _ui.value.pro.exposure != null && e.exposureMs >= 400
+                _ui.update { it.copy(exposures = it.exposures + 1, exposingMs = if (isLong) e.exposureMs else null) }
                 if (_ui.value.settings.shutterSound) sound.play(MediaActionSound.SHUTTER_CLICK)
             }
-            is EngineEvent.Saved -> refreshThumbnail(e.uri)
-            is EngineEvent.ShotFailed -> notify(e.message)
+            is EngineEvent.Saved -> { _ui.update { it.copy(exposingMs = null) }; refreshThumbnail(e.uri) }
+            is EngineEvent.ShotFailed -> { _ui.update { it.copy(exposingMs = null) }; notify(e.message) }
             is EngineEvent.Notice -> notify(e.message)
             EngineEvent.FocusReset -> { _ui.update { it.copy(focus = null, ev = 0f) }; sendControls() }
         }
@@ -276,7 +408,7 @@ class CameraViewModel(private val app: Application) : AndroidViewModel(app) {
     private fun refreshThumbnail(known: Uri?) {
         viewModelScope.launch {
             val (uri, bitmap) = withContext(Dispatchers.IO) {
-                val u = known ?: store.latest()
+                val u = known ?: store.latest(includeRaw = _ui.value.settings.format == PhotoFormat.RAW)
                 u to u?.let { store.thumbnail(it, THUMBNAIL_PX) }
             }
             _ui.update { it.copy(lastPhoto = uri, thumbnail = bitmap) }

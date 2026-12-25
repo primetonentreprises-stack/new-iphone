@@ -128,6 +128,7 @@ fun SettingsScreen(ui: CameraUiState, vm: CameraViewModel) {
         item { FormatRow(stringResource(R.string.format_jpeg), stringResource(R.string.format_jpeg_detail), PhotoFormat.JPEG, ui, vm) }
         item { FormatRow(stringResource(R.string.format_heif), stringResource(R.string.format_heif_detail), PhotoFormat.HEIF, ui, vm) }
         item { FormatRow(stringResource(R.string.format_raw), stringResource(R.string.format_raw_detail), PhotoFormat.RAW_JPEG, ui, vm) }
+        item { FormatRow(stringResource(R.string.format_raw_only), stringResource(R.string.format_raw_only_detail), PhotoFormat.RAW, ui, vm) }
         item { SwitchRow(stringResource(R.string.save_space), stringResource(R.string.save_space_detail), s.saveSpace) { on -> vm.change { it.copy(saveSpace = on) } } }
         item { Section(stringResource(R.string.section_viewfinder)) }
         item { SwitchRow(stringResource(R.string.grid), null, s.grid) { on -> vm.change { it.copy(grid = on) } } }
@@ -166,7 +167,7 @@ fun CapabilityScreen(ui: CameraUiState, vm: CameraViewModel) {
     ) {
         item {
             Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("${report.device.manufacturer} ${report.device.model}, Android ${report.device.androidRelease}", color = Color.White, style = MaterialTheme.typography.bodyLarge)
+                Text("${report.device.displayName}, Android ${report.device.androidRelease}", color = Color.White, style = MaterialTheme.typography.bodyLarge)
                 Text(stringResource(R.string.capabilities_intro), color = Quiet, style = MaterialTheme.typography.bodyMedium)
             }
         }

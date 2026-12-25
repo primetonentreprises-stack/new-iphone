@@ -4,10 +4,12 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -44,8 +46,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -62,6 +68,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.prosensor.CameraMode
 import app.prosensor.CameraUiState
 import app.prosensor.CameraViewModel
 import app.prosensor.R
@@ -69,6 +76,7 @@ import app.prosensor.Screen
 import app.prosensor.camera.EngineState
 import app.prosensor.camera.FlashSetting
 import app.prosensor.core.capability.CapabilityEngine
+import app.prosensor.core.stream.PhotoFormat
 import app.prosensor.core.zoom.ZoomKind
 import app.prosensor.core.zoom.ZoomReading
 import kotlin.math.abs
@@ -100,10 +108,14 @@ fun CameraScreen(ui: CameraUiState, vm: CameraViewModel) {
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Notice(ui.notice)
-                if (ui.zoomStops.isNotEmpty()) ZoomBar(ui, vm)
+                if (ui.exposingMs != null) Hint(stringResource(R.string.keep_still))
+                if (ui.mode == CameraMode.PRO && ui.pro.open != null) OpenDial(ui, vm)
+                else if (ui.zoomStops.isNotEmpty()) ZoomBar(ui, vm)
             }
         }
+        if (ui.mode == CameraMode.PRO) ProTiles(ui, vm)
         BottomBar(ui, vm, iconTurn)
+        ModeSelector(ui, vm)
     }
 }
 
@@ -143,8 +155,22 @@ private fun TopBar(ui: CameraUiState, vm: CameraViewModel, turn: Float) {
             // Shows what will really be saved, not what was asked for.
             val saved = (ui.engine as? EngineState.Running)?.plan ?: plan
             val mp = saved.stillSize.megapixels.roundToInt()
-            Text(
-                if (saved.rawSize != null) stringResource(R.string.resolution_raw, mp) else stringResource(R.string.resolution, mp),
+            if (ui.mode == CameraMode.PRO && ui.formats.size > 1) {
+                val name = stringResource(
+                    when (saved.format) {
+                        PhotoFormat.JPEG -> R.string.short_jpeg; PhotoFormat.HEIF -> R.string.short_heif
+                        PhotoFormat.RAW_JPEG -> R.string.short_raw_jpeg; PhotoFormat.RAW -> R.string.short_raw
+                    }
+                )
+                Box(
+                    Modifier.height(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = vm::nextFormat).padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) { Text(name, color = if (saved.rawSize != null) Accent else Color.White, style = Figures, maxLines = 1) }
+            } else Text(
+                stringResource(
+                    when (saved.format) { PhotoFormat.RAW_JPEG -> R.string.resolution_raw; PhotoFormat.RAW -> R.string.resolution_raw_only; else -> R.string.resolution },
+                    mp,
+                ),
                 color = Quiet, style = Figures, modifier = Modifier.padding(horizontal = 8.dp),
             )
         }
@@ -211,11 +237,11 @@ private fun ZoomKindLabel(r: ZoomReading) {
 @Composable
 private fun BottomBar(ui: CameraUiState, vm: CameraViewModel, turn: Float) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 20.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically,
     ) {
         LastPhoto(ui, vm, turn)
-        ShutterButton(ready = ui.engine is EngineState.Running, counting = ui.countdown != null, onClick = vm::shutter)
+        ShutterButton(ready = ui.engine is EngineState.Running, counting = ui.countdown != null, exposingMs = ui.exposingMs, onClick = vm::shutter)
         if (ui.canSwitchFacing) {
             Box(
                 Modifier.size(52.dp).clip(CircleShape).background(Panel).clickable(role = Role.Button, onClick = vm::switchFacing),
@@ -247,11 +273,16 @@ private fun LastPhoto(ui: CameraUiState, vm: CameraViewModel, turn: Float) {
 }
 
 @Composable
-private fun ShutterButton(ready: Boolean, counting: Boolean, onClick: () -> Unit) {
+private fun ShutterButton(ready: Boolean, counting: Boolean, exposingMs: Long?, onClick: () -> Unit) {
     val touch = remember { MutableInteractionSource() }
     val pressed by touch.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed) 0.88f else 1f, tween(90), label = "shutter")
     val fade by animateFloatAsState(if (ready) 1f else 0.4f, label = "ready")
+    val exposed = remember { Animatable(0f) }
+    LaunchedEffect(exposingMs) {
+        exposed.snapTo(0f)
+        if (exposingMs != null) exposed.animateTo(1f, tween(exposingMs.toInt(), easing = LinearEasing))
+    }
     val label = stringResource(if (counting) R.string.cancel_timer else R.string.shutter)
     Box(
         Modifier.size(80.dp).graphicsLayer { alpha = fade }.border(3.dp, Color.White, CircleShape)
@@ -259,6 +290,15 @@ private fun ShutterButton(ready: Boolean, counting: Boolean, onClick: () -> Unit
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
+        if (exposingMs != null) {
+            Canvas(Modifier.fillMaxSize()) {
+                val line = 5.dp.toPx()
+                drawArc(
+                    Accent, -90f, 360f * exposed.value, false, Offset(line / 2, line / 2),
+                    Size(size.width - line, size.height - line), style = Stroke(line, cap = StrokeCap.Round),
+                )
+            }
+        }
         Box(
             Modifier.size(if (counting) 30.dp else 66.dp).graphicsLayer { scaleX = scale; scaleY = scale }
                 .background(if (counting) Accent else Color.White, if (counting) RoundedCornerShape(6.dp) else CircleShape)
@@ -279,6 +319,12 @@ private fun Notice(text: String?) {
         )
     }
 }
+
+@Composable
+private fun Hint(text: String) = Text(
+    text, color = Color.White, style = MaterialTheme.typography.labelMedium,
+    modifier = Modifier.clip(CircleShape).background(Scrim).padding(horizontal = 12.dp, vertical = 5.dp),
+)
 
 @Composable
 private fun Message(text: String, retry: (() -> Unit)?) {

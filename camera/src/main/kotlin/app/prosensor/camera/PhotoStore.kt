@@ -42,11 +42,11 @@ class PhotoStore(context: Context) {
     }
 
     /** The newest photo this app took. Android shows an app its own photos without any permission. */
-    fun latest(): Uri? = try {
+    fun latest(includeRaw: Boolean): Uri? = try {
         resolver.query(
             COLLECTION, arrayOf(MediaStore.MediaColumns._ID),
             "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND ${MediaStore.MediaColumns.MIME_TYPE} != ?",
-            arrayOf("$FOLDER%", MIME_DNG), "${MediaStore.MediaColumns.DATE_ADDED} DESC",
+            arrayOf("$FOLDER%", if (includeRaw) "" else MIME_DNG), "${MediaStore.MediaColumns.DATE_ADDED} DESC",
         )?.use { if (it.moveToFirst()) ContentUris.withAppendedId(COLLECTION, it.getLong(0)) else null }
     } catch (e: Exception) {
         Log.w(TAG, "Could not look up the latest photo", e)

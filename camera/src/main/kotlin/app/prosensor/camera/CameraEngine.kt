@@ -12,8 +12,10 @@ import android.hardware.camera2.CaptureFailure
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.ColorSpaceTransform
 import android.hardware.camera2.params.MeteringRectangle
 import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.RggbChannelVector
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.Image
 import android.media.ImageReader
@@ -37,6 +39,11 @@ import app.prosensor.core.capture.Recovery
 import app.prosensor.core.capture.RecoveryPolicy
 import app.prosensor.core.geometry.Geometry
 import app.prosensor.core.geometry.RectPx
+import app.prosensor.core.manual.ColorCalibration
+import app.prosensor.core.manual.ColorGains
+import app.prosensor.core.manual.ExposureScale
+import app.prosensor.core.manual.ManualExposure
+import app.prosensor.core.manual.WhiteBalance
 import app.prosensor.core.stream.PhotoFormat
 import app.prosensor.core.stream.StreamPlan
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -107,6 +114,9 @@ class CameraEngine(context: Context, private val store: PhotoStore) {
     private var lastAf = AfPhase.UNKNOWN
     private var lastAe = AePhase.UNKNOWN
     private var frames = 0L
+    /** The last thing automatic white balance decided, which manual settings start from. */
+    private var autoColor: AutoColor? = null
+    private class AutoColor(val cameraId: String, val gains: ColorGains, val transform: ColorSpaceTransform?, val model: WhiteBalance)
 
     private data class FocusPoint(val u: Float, val v: Float, val displayDegrees: Int)
     private data class SessionKey(val cameraId: String, val plan: StreamPlan, val surface: Surface)
@@ -117,6 +127,8 @@ class CameraEngine(context: Context, private val store: PhotoStore) {
     /** One press of the shutter, which can produce two files. */
     private class Shot(val name: String, val takenAtMs: Long, val settings: ShotSettings, val rotation: Int, val withRaw: Boolean) {
         var timestamp = 0L
+        /** False when only the RAW file is wanted. The camera makes a JPEG anyway, which is thrown away. */
+        var keepsJpeg = true
         var mainArrived = false
         var rawArrived = false
         var filesLeft = if (withRaw) 2 else 1
@@ -170,9 +182,16 @@ class CameraEngine(context: Context, private val store: PhotoStore) {
     fun setControls(new: Controls) {
         if (pendingControls.getAndSet(new) != null) return
         onCameraThread {
+            val old = controls
             controls = pendingControls.getAndSet(null) ?: return@onCameraThread
             if (focusPoint != null) scheduleFocusReset()
             updatePreview()
+            if (old.lockFocus != controls.lockFocus && active?.request?.profile?.hasAutoFocus == true) {
+                trigger(
+                    CaptureRequest.CONTROL_AF_TRIGGER,
+                    if (controls.lockFocus) CameraMetadata.CONTROL_AF_TRIGGER_START else CameraMetadata.CONTROL_AF_TRIGGER_CANCEL, null,
+                )
+            }
         }
     }
 
@@ -183,7 +202,7 @@ class CameraEngine(context: Context, private val store: PhotoStore) {
         focusPoint = FocusPoint(u, v, displayDegrees)
         lastAf = AfPhase.SCANNING
         updatePreview()
-        if (s.request.profile.hasAutoFocus) {
+        if (s.request.profile.hasAutoFocus && controls.focusDiopters == null) {
             trigger(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL, null)
             trigger(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_START, null)
         }
@@ -385,7 +404,7 @@ class CameraEngine(context: Context, private val store: PhotoStore) {
         try { s.session.close() } catch (e: Exception) { Log.w(TAG, "Session was already closed", e) }
         s.still.closeWhenIdle(); s.raw?.closeWhenIdle()
         // By then every photo has been saved or given up on.
-        handler.postDelayed({ s.pairer?.clear(); s.still.close(); s.raw?.close() }, SHOT_TIMEOUT_MS)
+        handler.postDelayed({ s.pairer?.clear(); s.still.close(); s.raw?.close() }, shotTimeoutMs())
     }
 
     /** The camera is gone, so photos not yet received will never arrive. */
@@ -402,7 +421,7 @@ class CameraEngine(context: Context, private val store: PhotoStore) {
         device = null
         parked?.close()
         parked = camera
-        closeWhenPhotosArrive(camera, SystemClock.elapsedRealtime() + CLOSE_LIMIT_MS)
+        closeWhenPhotosArrive(camera, SystemClock.elapsedRealtime() + CLOSE_LIMIT_MS + exposureMs() * 2)
     }
 
     /** Closing the camera cancels photos in progress, so it waits briefly for them. */
@@ -424,21 +443,31 @@ class CameraEngine(context: Context, private val store: PhotoStore) {
     private fun previewRequest(s: ActiveSession): CaptureRequest.Builder =
         s.session.device.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
             addTarget(s.key.surface)
-            applyControls(this, s.request.profile, s.key.plan)
+            applyControls(this, s.request.profile, s.key.plan, isPhoto = false)
         }
 
+    private fun manualExposure(p: CameraProfile): ManualExposure? = controls.exposure?.takeIf { p.hasManualExposure }
+    private fun exposureMs(): Long = (controls.exposure?.timeNs ?: 0L) / 1_000_000
+    private fun shotTimeoutMs(): Long = SHOT_TIMEOUT_MS + exposureMs() * 3
+
     /** The same settings go to the preview and the photo, so the photo looks like the preview. */
-    private fun applyControls(b: CaptureRequest.Builder, p: CameraProfile, plan: StreamPlan) {
+    private fun applyControls(b: CaptureRequest.Builder, p: CameraProfile, plan: StreamPlan, isPhoto: Boolean) {
         b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
         val point = focusPoint
-        if (p.hasAutoFocus && (point != null || !p.hasContinuousPictureFocus)) {
+        val focus = controls.focusDiopters?.takeIf { p.hasManualFocus }
+        if (focus != null) {
+            b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+            b.set(CaptureRequest.LENS_FOCUS_DISTANCE, focus.coerceIn(0f, p.minFocusDistanceDiopters ?: 0f))
+        } else if (p.hasAutoFocus && (point != null || !p.hasContinuousPictureFocus)) {
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_AUTO)
         } else if (p.hasContinuousPictureFocus) {
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
         }
 
         val flash = if (p.hasFlash) controls.flash else FlashSetting.OFF
-        b.set(
+        val manual = manualExposure(p)
+        if (manual != null) applyManualExposure(b, p, manual, flash, isPhoto)
+        else b.set(
             CaptureRequest.CONTROL_AE_MODE,
             when (flash) {
                 FlashSetting.AUTO -> CameraMetadata.CONTROL_AE_MODE_ON_AUTO_FLASH
@@ -446,11 +475,14 @@ class CameraEngine(context: Context, private val store: PhotoStore) {
                 FlashSetting.OFF, FlashSetting.TORCH -> CameraMetadata.CONTROL_AE_MODE_ON
             }
         )
-        b.set(
+        if (manual == null) b.set(
             CaptureRequest.FLASH_MODE,
             if (flash == FlashSetting.TORCH) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF
         )
         b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, controls.evIndex.coerceIn(p.evIndexRange.min, p.evIndexRange.max))
+
+        if (p.canLockExposure) b.set(CaptureRequest.CONTROL_AE_LOCK, controls.lockExposure && manual == null)
+        applyWhiteBalance(b, p)
 
         val visible = applyZoom(b, p)
         if (point != null) {
@@ -465,6 +497,59 @@ class CameraEngine(context: Context, private val store: PhotoStore) {
             // Metering a larger area than focus avoids brightness jumps from small highlights.
             if (p.maxAeRegions > 0) b.set(CaptureRequest.CONTROL_AE_REGIONS, area(0.2f))
         }
+    }
+
+    private fun applyManualExposure(b: CaptureRequest.Builder, p: CameraProfile, wanted: ManualExposure, flash: FlashSetting, isPhoto: Boolean) {
+        val iso = p.isoRange ?: return
+        val time = p.exposureTimeRangeNs ?: return
+        val e = if (isPhoto) wanted else ExposureScale.forPreview(wanted, iso)
+        b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+        b.set(CaptureRequest.SENSOR_SENSITIVITY, e.iso.coerceIn(iso.min, iso.max))
+        b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, e.timeNs.coerceIn(time.min, time.max))
+        // A frame cannot be shorter than its exposure. 30 per second is enough otherwise.
+        b.set(CaptureRequest.SENSOR_FRAME_DURATION, maxOf(e.timeNs, 33_333_333L))
+        b.set(
+            CaptureRequest.FLASH_MODE,
+            when {
+                flash == FlashSetting.TORCH -> CameraMetadata.FLASH_MODE_TORCH
+                // "Automatic" needs the phone's own metering, which is off here.
+                flash == FlashSetting.ON && isPhoto -> CameraMetadata.FLASH_MODE_SINGLE
+                else -> CameraMetadata.FLASH_MODE_OFF
+            }
+        )
+    }
+
+    private fun applyWhiteBalance(b: CaptureRequest.Builder, p: CameraProfile) {
+        val wanted = controls.whiteBalance
+        val base = autoColor?.takeIf { it.cameraId == p.id }
+        if (wanted is WhiteBalanceSetting.Kelvin && p.hasManualWhiteBalance && base?.transform != null) {
+            val g = base.model.gains(wanted.value, base.gains)
+            // Gains under 1 would turn blown highlights pink, so all are raised together.
+            val lift = 1f / minOf(1f, g.red, g.blue)
+            b.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_OFF)
+            b.set(CaptureRequest.COLOR_CORRECTION_MODE, CameraMetadata.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX)
+            b.set(CaptureRequest.COLOR_CORRECTION_GAINS, RggbChannelVector(g.red * lift, lift, lift, g.blue * lift))
+            b.set(CaptureRequest.COLOR_CORRECTION_TRANSFORM, base.transform)
+            return
+        }
+        b.set(CaptureRequest.CONTROL_AWB_MODE, (wanted as? WhiteBalanceSetting.Preset)?.awbMode ?: CameraMetadata.CONTROL_AWB_MODE_AUTO)
+        if (p.canLockWhiteBalance) b.set(CaptureRequest.CONTROL_AWB_LOCK, controls.lockWhiteBalance)
+    }
+
+    /** Remembers what automatic white balance chose, once it has settled. */
+    private fun learnColor(s: ActiveSession, r: TotalCaptureResult) {
+        if (r.get(CaptureResult.CONTROL_AWB_MODE) != CameraMetadata.CONTROL_AWB_MODE_AUTO) return
+        val state = r.get(CaptureResult.CONTROL_AWB_STATE)
+        if (state == CameraMetadata.CONTROL_AWB_STATE_SEARCHING || state == CameraMetadata.CONTROL_AWB_STATE_INACTIVE) return
+        val g = r.get(CaptureResult.COLOR_CORRECTION_GAINS) ?: return
+        val green = (g.greenEven + g.greenOdd) / 2
+        if (green <= 0f || g.red <= 0f || g.blue <= 0f) return
+        val id = s.key.cameraId
+        val first = autoColor?.cameraId != id
+        val model = autoColor?.takeIf { !first }?.model ?: WhiteBalance(s.request.profile.colorCalibration ?: ColorCalibration.GENERIC)
+        autoColor = AutoColor(id, ColorGains(g.red / green, g.blue / green), r.get(CaptureResult.COLOR_CORRECTION_TRANSFORM), model)
+        // A manual setting that was waiting for this starting point can take effect now.
+        if (first && controls.whiteBalance is WhiteBalanceSetting.Kelvin) updatePreview()
     }
 
     /** Returns the coordinate space that focus and metering areas must use at this zoom. */
@@ -496,7 +581,7 @@ class CameraEngine(context: Context, private val store: PhotoStore) {
 
     private val resetFocus = Runnable {
         if (focusPoint == null) return@Runnable
-        if (sequencer != null) { scheduleFocusReset(); return@Runnable }
+        if (sequencer != null || controls.lockFocus || controls.lockExposure) { scheduleFocusReset(); return@Runnable }
         focusPoint = null
         if (active?.request?.profile?.hasAutoFocus == true) {
             trigger(CaptureRequest.CONTROL_AF_TRIGGER, CameraMetadata.CONTROL_AF_TRIGGER_CANCEL, null)
@@ -524,11 +609,14 @@ class CameraEngine(context: Context, private val store: PhotoStore) {
         lastAe = aePhase(result)
         // The UI does not need 30 updates a second, but a focus change should show at once.
         if (af != lastAf || frames++ % 8 == 0L) {
+            learnColor(s, result)
             _live.value = LiveReading(
                 iso = result.get(CaptureResult.SENSOR_SENSITIVITY),
                 exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
                 focus = af,
                 activePhysicalId = result.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID),
+                focusDiopters = result.get(CaptureResult.LENS_FOCUS_DISTANCE),
+                kelvin = autoColor?.takeIf { it.cameraId == s.key.cameraId }?.let { it.model.estimateKelvin(it.gains) },
             )
         }
         lastAf = af
@@ -555,10 +643,10 @@ class CameraEngine(context: Context, private val store: PhotoStore) {
 
     private fun beginShot(settings: ShotSettings) {
         val p = active?.request?.profile ?: return
-        val flashWillFire = p.hasFlash && (controls.flash == FlashSetting.ON ||
+        val flashWillFire = p.hasFlash && manualExposure(p) == null && (controls.flash == FlashSetting.ON ||
             (controls.flash == FlashSetting.AUTO && lastAe == AePhase.FLASH_REQUIRED))
         val next = CaptureSequencer(
-            needsFocus = p.hasAutoFocus && (lastAf == AfPhase.SCANNING || lastAf == AfPhase.INACTIVE),
+            needsFocus = p.hasAutoFocus && controls.focusDiopters == null && !controls.lockFocus && (lastAf == AfPhase.SCANNING || lastAf == AfPhase.INACTIVE),
             needsPrecapture = flashWillFire,
         )
         sequencer = next
@@ -597,18 +685,21 @@ class CameraEngine(context: Context, private val store: PhotoStore) {
             rotation = Geometry.photoRotation(p.sensorOrientation, settings.deviceDegrees, p.facing),
             withRaw = s.raw != null,
         )
+        shot.keepsJpeg = s.key.plan.format != PhotoFormat.RAW
+        if (!shot.keepsJpeg) shot.filesLeft = 1
         shots += shot
         s.still.expect(); s.raw?.expect()
         val sent = attempt("take the photo") {
             val b = s.session.device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
             b.addTarget(s.still.reader.surface)
             s.raw?.let { b.addTarget(it.reader.surface) }
-            applyControls(b, p, s.key.plan)
+            applyControls(b, p, s.key.plan, isPhoto = true)
             b.set(CaptureRequest.JPEG_ORIENTATION, shot.rotation)
             b.set(CaptureRequest.JPEG_QUALITY, settings.jpegQuality.toByte())
             settings.location?.let { b.set(CaptureRequest.JPEG_GPS_LOCATION, it) }
             // Lets the phone use a frame from just before the press, which removes shutter lag.
-            if (!shot.withRaw && (controls.flash == FlashSetting.OFF || !p.hasFlash)) b.set(CaptureRequest.CONTROL_ENABLE_ZSL, true)
+            // Not in manual exposure, where earlier frames may have used the preview's shorter exposure.
+            if (!shot.withRaw && manualExposure(p) == null && (controls.flash == FlashSetting.OFF || !p.hasFlash)) b.set(CaptureRequest.CONTROL_ENABLE_ZSL, true)
             s.session.capture(b.build(), photoCallback(s, shot), handler)
         }
         if (!sent) { s.still.done(); s.raw?.done(); fail(shot, "The camera did not accept the photo request."); return }
@@ -619,15 +710,15 @@ class CameraEngine(context: Context, private val store: PhotoStore) {
                 fail(shot, "The camera took too long to deliver the photo.")
             } else if (shot.withRaw && !shot.rawArrived) {
                 s.raw?.done()
-                fail(shot, "The photo was saved, but the camera did not deliver its RAW file.")
+                fail(shot, if (shot.keepsJpeg) "The photo was saved, but the camera did not deliver its RAW file." else "The camera did not deliver the RAW file.")
             }
-        }, SHOT_TIMEOUT_MS)
+        }, shotTimeoutMs())
     }
 
     private fun photoCallback(s: ActiveSession, shot: Shot) = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureStarted(session: CameraCaptureSession, request: CaptureRequest, timestamp: Long, frameNumber: Long) {
             shot.timestamp = timestamp
-            _events.tryEmit(EngineEvent.Exposed)
+            _events.tryEmit(EngineEvent.Exposed(exposureMs()))
         }
 
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
@@ -650,6 +741,7 @@ class CameraEngine(context: Context, private val store: PhotoStore) {
         val shot = waiting.firstOrNull { it.timestamp == timestamp } ?: waiting.firstOrNull() ?: return
         shot.mainArrived = true
         s.still.done()
+        if (!shot.keepsJpeg) { takeQueuedShot(); return }
         val heic = s.key.plan.format == PhotoFormat.HEIF
         saveInBackground(shot, isMain = true, cleanup = {}) {
             store.save(
@@ -674,7 +766,7 @@ class CameraEngine(context: Context, private val store: PhotoStore) {
             if (shot == null) { image.close(); raw.done() }
             else {
                 shot.rawArrived = true
-                saveInBackground(shot, isMain = false, cleanup = { image.close(); raw.done() }) {
+                saveInBackground(shot, isMain = !shot.keepsJpeg, cleanup = { image.close(); raw.done() }) {
                     store.save(shot.name + ".dng", PhotoStore.MIME_DNG, shot.takenAtMs) { out ->
                         dngWriter.write(out, image, result, cameraId, shot.rotation, shot.settings.location)
                     }

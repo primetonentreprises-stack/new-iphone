@@ -14,6 +14,7 @@ import app.prosensor.core.capability.CameraProfile
 import app.prosensor.core.capability.CapabilityEngine
 import app.prosensor.core.capability.DeviceProfile
 import app.prosensor.core.capability.Facing
+import app.prosensor.core.manual.ManualExposure
 import app.prosensor.core.stream.AspectRatio
 import app.prosensor.core.stream.PhotoFormat
 import app.prosensor.core.stream.StreamPlanner
@@ -32,6 +33,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlin.math.abs
 
 /** Runs against the real camera of a connected phone. An emulator's fake camera proves little. */
 @RunWith(AndroidJUnit4::class)
@@ -114,6 +116,48 @@ class CameraEngineTest {
         assumeTrue("The main camera has no RAW", c.has(CameraCapability.RAW))
         run(c, PhotoFormat.RAW_JPEG)
         assertTrue(shoot().withRaw)
+    }
+
+    private fun exif(saved: EngineEvent.Saved) =
+        resolver.openInputStream(saved.uri).use { android.media.ExifInterface(checkNotNull(it)) }
+
+    @Test fun manualExposureIsWhatThePhotoWasTakenWith() {
+        val c = rear()
+        assumeTrue("The main camera has no manual exposure", c.hasManualExposure)
+        run(c)
+        val iso = checkNotNull(c.isoRange).min * 2
+        val time = 1_000_000_000L / 50
+        engine.setControls(Controls(exposure = ManualExposure(iso, time)))
+        val e = exif(shoot())
+        assertEquals(iso, e.getAttributeInt(android.media.ExifInterface.TAG_ISO_SPEED_RATINGS, 0))
+        assertEquals(0.02, e.getAttributeDouble(android.media.ExifInterface.TAG_EXPOSURE_TIME, 0.0), 0.002)
+    }
+
+    @Test fun manualFocusReachesTheLens() {
+        val c = rear()
+        assumeTrue("The main camera has no manual focus", c.hasManualFocus)
+        run(c)
+        val wanted = checkNotNull(c.minFocusDistanceDiopters) / 2
+        engine.setControls(Controls(focusDiopters = wanted))
+        runBlocking { withTimeout(5_000) { engine.live.first { r -> r.focusDiopters?.let { abs(it - wanted) < wanted * 0.15f } == true } } }
+        shoot()
+    }
+
+    @Test fun manualWhiteBalanceAndLocksStillTakePhotos() {
+        run(rear())
+        engine.setControls(Controls(whiteBalance = WhiteBalanceSetting.Kelvin(3200)))
+        shoot()
+        engine.setControls(Controls(lockExposure = true, lockFocus = true, lockWhiteBalance = true))
+        shoot()
+        engine.setControls(Controls())
+        shoot()
+    }
+
+    @Test fun rawOnlySavesASingleDng() {
+        val c = rear()
+        assumeTrue("The main camera has no RAW", c.has(CameraCapability.RAW))
+        run(c, PhotoFormat.RAW)
+        assertEquals("image/x-adobe-dng", resolver.getType(shoot().uri))
     }
 
     @Test fun flashShotCompletes() {
